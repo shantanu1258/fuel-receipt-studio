@@ -1,0 +1,20 @@
+Studio Thermal Sans Mono 24
+
+Source: Thermal Sans Mono v0.2 by Michael Billington, derived from GNU Unifont.
+https://github.com/mike42/thermal-sans-mono
+https://github.com/mike42/thermal-sans-mono/releases/tag/v0.2
+
+The original source notice states GPL version 2 or later with the GNU Font
+Embedding Exception. See thermal-sans-mono-LICENSE.txt and the COPYRIGHT
+property in font-sources/thermal-sans-mono-24.bdf.
+
+Modified for this project on 2026-12-28: selected Latin glyphs converted from
+the 12x24 BDF bitmap into rectangular TrueType outlines and packaged as WOFF2.
+The grid, advance widths and mixed-case letterforms are retained. The derivative
+is named Studio Thermal Sans Mono 24 and remains under the same license.
+
+The corresponding original BDF is bundled in font-sources/. The reproducible
+conversion source is scripts/build-thermal-font.py in this repository.
+
+The UI labels this as an HP-style font candidate. The photo does not establish
+the printer model or identify its firmware font; an exact HP match is NOT claimed.

@@ -15,6 +15,7 @@ export type ShellFields = {
   feedbackUrl: string;
   shellPaperWidth: "58" | "80";
   showShellWatermarks: boolean;
+  shellWatermarkOffset: number;
 };
 
 export const shellDefaults: ShellFields = {
@@ -34,7 +35,12 @@ export const shellDefaults: ShellFields = {
   feedbackUrl: "www.shell.com/india/tellshell",
   shellPaperWidth: "80",
   showShellWatermarks: true,
+  shellWatermarkOffset: 0,
 };
+
+export function normalizeShellWatermarkOffset(value: unknown) {
+  return typeof value === "number" && Number.isInteger(value) && value >= -30 && value <= 30 ? value : 0;
+}
 
 export function calculateShellSale(gross: number, discountValue: string) {
   const discount = Number(discountValue);

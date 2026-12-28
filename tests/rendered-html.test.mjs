@@ -32,14 +32,13 @@ test("server-renders the fuel receipt studio", async () => {
 
   const html = await response.text();
   assert.match(html, /<title>Fuel Receipt Studio \| Fuel Bill Generator<\/title>/i);
-  assert.match(html, /Turn fill-ups into/);
-  assert.match(html, /Six layouts/);
-  assert.match(html, /Build your receipt/);
+  assert.match(html, /Build receipts your way/);
+  assert.match(html, /Seven layouts/);
+  assert.match(html, /Custom v2/);
+  assert.match(html, /Receipt layout/);
+  assert.match(html, /Receipt editor/);
   assert.match(html, /Live Preview/);
   assert.match(html, /Preview Only/);
-  assert.match(html, /Template 5/);
-  assert.match(html, />Shell<\/b>/);
-  assert.match(html, /Station receipt/);
   assert.match(html, /Receipt font/);
   assert.match(html, /Template default \(Press Start 2P\)/);
   assert.match(html, /Download receipt PDF/);
@@ -52,6 +51,9 @@ test("server-renders the fuel receipt studio", async () => {
   assert.match(html, /Do not use it to create fraudulent or misleading documents/);
   assert.match(html, /github\.com\/shantanu1258\/fuel-receipt-studio/);
   assert.match(html, /Loading browser history/);
+  const placeholders = [...html.matchAll(/placeholder="([^"]*)"/g)].map((match) => match[1]);
+  assert.ok(placeholders.length > 10);
+  assert.ok(placeholders.every((value) => value.startsWith("e.g. ")));
   assert.match(html, /JSON snapshot/);
   assert.match(html, /Generated fuel receipt preview/);
   assert.match(html, /Fuel station/);
@@ -80,8 +82,8 @@ test("server-renders the fuel receipt studio", async () => {
   assert.match(html, /FCC TIME: Not Available/);
   assert.match(html, /ATOT:/);
   assert.match(html, /VTOT:/);
-  assert.match(html, /placeholder="Enter ATOT value"/);
-  assert.match(html, /placeholder="Enter VTOT value"/);
+  assert.match(html, /placeholder="e\.g\. 000012345\.67"/);
+  assert.match(html, /placeholder="e\.g\. 000001234\.56"/);
   assert.match(html, /Thank You! Please Visit Again\./);
   assert.doesNotMatch(html, /Watermark will be removed from actual PDF|preview-watermark/);
   assert.match(html, /data-v-6c95757e="" class="background"/);
@@ -92,6 +94,15 @@ test("server-renders the fuel receipt studio", async () => {
   assert.match(html, /VOLUME\(LTR\.\): <!-- -->25\.00<!-- --> lt/);
   assert.match(html, /CST No<!-- -->: <!-- -->DEMO-TAX-NUMBER/);
   assert.doesNotMatch(html, /Your site is taking shape|codex-preview|Building your site/);
+});
+
+test("all editor example hints use the e.g. convention", async () => {
+  for (const file of ["page.tsx", "custom-receipt-editor.tsx", "custom-paper.tsx", "fuel-calculator-panel.tsx"]) {
+    const source = await readFile(new URL(`../app/${file}`, import.meta.url), "utf8");
+    const placeholders = [...source.matchAll(/placeholder(?:=|:\s*)"([^"]+)"/g)].map((match) => match[1]);
+    assert.ok(placeholders.length > 0, `${file} should contain example hints`);
+    for (const value of placeholders) assert.match(value, /^e\.g\. /, `${file}: ${value}`);
+  }
 });
 
 test("removes disposable starter assets and metadata", async () => {

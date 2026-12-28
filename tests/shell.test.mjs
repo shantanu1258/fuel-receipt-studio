@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { calculateShellSale, formatShellDate, shellDefaults } from "../app/shell.ts";
+import { calculateShellSale, formatShellDate, normalizeShellWatermarkOffset, shellDefaults } from "../app/shell.ts";
 
 test("the receipt font is bundled as a licensed webfont", async () => {
   const [font, license, css] = await Promise.all([
@@ -62,6 +62,14 @@ test("new fields default safely for older saved receipts", () => {
   assert.equal(shellDefaults.siteId, "");
   assert.equal(shellDefaults.invoiceSubtext, "");
   assert.equal(shellDefaults.showPos, true);
+  assert.equal(shellDefaults.shellWatermarkOffset, 0);
   assert.equal(shellDefaults.shellPaperWidth, "80");
   assert.equal(calculateShellSale(2500, shellDefaults.discountAmount).netTotal, 2500);
+});
+
+test("Shell emblem positions keep valid offsets and safely normalize old or invalid history", () => {
+  for (const value of [-30, -12, 0, 8, 30]) assert.equal(normalizeShellWatermarkOffset(value), value);
+  for (const value of [undefined, null, "12", NaN, Infinity, -31, 31, 0.5]) {
+    assert.equal(normalizeShellWatermarkOffset(value), 0);
+  }
 });

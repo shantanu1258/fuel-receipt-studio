@@ -12,6 +12,7 @@ const publicAssets = [
   "press-start-2p-latin.woff2",
   "nunito-sans-latin.woff2",
   "vt323-latin.woff2",
+  "thermal-sans-mono-24.woff2",
   "dotgothic16-latin.woff2",
   "fake-receipt-condensed.woff2",
   "share-tech-mono-latin.woff2",

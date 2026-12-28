@@ -1,11 +1,16 @@
 "use client";
 
 import { ChangeEvent, FormEvent, useEffect, useRef, useState, type CSSProperties } from "react";
-import { calculateShellSale, formatShellDate, shellDefaults, type ShellFields } from "./shell";
+import { Badge, Button, Select, Theme } from "@radix-ui/themes";
+import { calculateShellSale, formatShellDate, normalizeShellWatermarkOffset, shellDefaults, type ShellFields } from "./shell";
 import { getReceiptFont, receiptFonts, type ReceiptFontId } from "./receipt-fonts";
+import { CustomReceiptEditor, CustomReceiptPreview } from "./custom-receipt-editor";
+import { customReceiptSummary, emptyCustomReceipt, hasCustomContent, hpStyleCustomReceipt, normalizeCustomReceipt, type CustomReceipt } from "./custom-receipt";
+import { useCustomPaper } from "./custom-paper";
+import { EmblemPositionControl } from "./emblem-position-control";
 
 type FuelType = "Petrol" | "Diesel" | "CNG" | "EV Charge";
-type TemplateId = "template1" | "template2" | "template3" | "template4" | "template5" | "shell";
+type TemplateId = "template1" | "template2" | "template3" | "template4" | "template5" | "shell" | "custom";
 
 type BillForm = ShellFields & {
   receiptFont: ReceiptFontId;
@@ -52,6 +57,7 @@ type SavedBill = {
   template: TemplateId;
   form: BillForm;
   logoId?: string;
+  customReceipt?: CustomReceipt;
 };
 
 type ReceiptDatabase = {
@@ -83,6 +89,7 @@ const receiptTemplates: Array<{
   { id: "template4", name: "Template 4", description: "Detailed" },
   { id: "template5", name: "Template 5", description: "Printer copy" },
   { id: "shell", name: "Shell", description: "Station receipt" },
+  { id: "custom", name: "Custom v2", description: "Build with blocks" },
 ];
 
 const templateDefaultFonts: Record<TemplateId, ReceiptFontId> = {
@@ -92,19 +99,20 @@ const templateDefaultFonts: Record<TemplateId, ReceiptFontId> = {
   template4: "press-start",
   template5: "vt323",
   shell: "vt323",
+  custom: "vt323",
 };
 
 const shellDetailFields = [
   { key: "siteId", label: "Site ID", placeholder: "e.g. 12170818" },
-  { key: "fssaiNumber", label: "FSSAI number", placeholder: "Station food licence number" },
-  { key: "cashierName", label: "Cashier / operator", placeholder: "Operator name" },
+  { key: "fssaiNumber", label: "FSSAI number", placeholder: "e.g. 00000000000000" },
+  { key: "cashierName", label: "Cashier / operator", placeholder: "e.g. Operator name" },
   { key: "fipNo", label: "Pump number", placeholder: "e.g. 04" },
-  { key: "shellProductName", label: "Printed fuel description", placeholder: "Unleaded (for Petrol)" },
+  { key: "shellProductName", label: "Printed fuel description", placeholder: "e.g. Unleaded" },
   { key: "itemPaymentMethod", label: "Fuel-line payment label", placeholder: "e.g. Cash" },
-  { key: "loyaltyName", label: "Loyalty programme", placeholder: "Shell Go+" },
-  { key: "loyaltyCustomerId", label: "Loyalty customer ID (masked)", placeholder: "000000*****0000" },
-  { key: "feedbackText", label: "Feedback prompt", placeholder: "Tell us about your visit at" },
-  { key: "feedbackUrl", label: "Feedback website", placeholder: "www.shell.com/india/tellshell" },
+  { key: "loyaltyName", label: "Loyalty programme", placeholder: "e.g. Shell Go+" },
+  { key: "loyaltyCustomerId", label: "Loyalty customer ID (masked)", placeholder: "e.g. 000000*****0000" },
+  { key: "feedbackText", label: "Feedback prompt", placeholder: "e.g. Tell us about your visit at" },
+  { key: "feedbackUrl", label: "Feedback website", placeholder: "e.g. www.shell.com/india/tellshell" },
 ] as const;
 
 const taxOptions: BillForm["taxMode"][] = ["None", "CST TIN", "GST TIN", "TXN NO"];
@@ -197,6 +205,7 @@ function normalizeStoredForm(value: unknown): BillForm | null {
 
   const form = normalized as unknown as BillForm;
   form.receiptFont = getReceiptFont(form.receiptFont).id;
+  form.shellWatermarkOffset = normalizeShellWatermarkOffset(form.shellWatermarkOffset);
   if (!fuelOptions.some((option) => option.value === form.fuelType)) {
     form.fuelType = initialForm.fuelType;
   }
@@ -250,13 +259,17 @@ function readReceiptDatabase(): { database: ReceiptDatabase; error: boolean } {
       }
     }
 
+    let invalidCustomReceipt = false;
     const bills = parsed.bills
       .map((value): SavedBill | null => {
         if (!value || typeof value !== "object" || Array.isArray(value)) return null;
         const bill = value as Record<string, unknown>;
         const storedForm = normalizeStoredForm(bill.form);
+        const customReceipt = bill.template === "custom" ? normalizeCustomReceipt(bill.customReceipt) : null;
+        if (bill.template === "custom" && !customReceipt) invalidCustomReceipt = true;
         if (
           !storedForm ||
+          (bill.template === "custom" && !customReceipt) ||
           typeof bill.id !== "string" ||
           typeof bill.savedAt !== "string" ||
           !Number.isFinite(Date.parse(bill.savedAt)) ||
@@ -273,6 +286,7 @@ function readReceiptDatabase(): { database: ReceiptDatabase; error: boolean } {
           savedAt: bill.savedAt,
           template: bill.template as TemplateId,
           form: storedForm,
+          ...(customReceipt ? { customReceipt } : {}),
           ...(logoId ? { logoId } : {}),
         };
       })
@@ -285,7 +299,7 @@ function readReceiptDatabase(): { database: ReceiptDatabase; error: boolean } {
         bills,
         logos,
       }),
-      error: false,
+      error: invalidCustomReceipt,
     };
   } catch {
     return { database: emptyReceiptDatabase(), error: true };
@@ -304,7 +318,7 @@ function writeReceiptDatabase(database: ReceiptDatabase): ReceiptDatabase | null
   }
 }
 
-function createHistoryId(prefix: "bill" | "logo") {
+function createHistoryId(prefix: "bill" | "logo" | "block") {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return `${prefix}-${crypto.randomUUID()}`;
   }
@@ -398,6 +412,7 @@ function taxInputLabel(mode: BillForm["taxMode"]) {
 export default function Home() {
   const [form, setForm] = useState<BillForm>(initialForm);
   const [template, setTemplate] = useState<TemplateId>("template4");
+  const [customReceipt, setCustomReceipt] = useState<CustomReceipt>(emptyCustomReceipt);
   const [receiptDatabase, setReceiptDatabase] = useState<ReceiptDatabase>(emptyReceiptDatabase);
   const [historyReady, setHistoryReady] = useState(false);
   const [historyStorageError, setHistoryStorageError] = useState(false);
@@ -414,6 +429,7 @@ export default function Home() {
     fuelOptions.find((option) => option.value === form.fuelType) ?? fuelOptions[0];
   const selectedFont = getReceiptFont(form.receiptFont);
   const defaultFont = getReceiptFont(templateDefaultFonts[template]);
+  const defaultFontLabel = defaultFont.id === "vt323" ? "VT323" : defaultFont.name;
   const receiptFontStyle: CSSProperties & { "--receipt-font": string } = {
     "--receipt-font": selectedFont.family,
   };
@@ -422,12 +438,17 @@ export default function Home() {
   const quantity = rate > 0 && total > 0 ? total / rate : 0;
   const shellSale = calculateShellSale(total, form.discountAmount);
   const saleError = template === "shell" ? shellSale.error : null;
-  const canExport = Boolean(
-    form.stationName.trim() && form.invoiceNumber.trim() && rate && total && !saleError,
-  );
   const remoteLogo = getSafeLogoUrl(form.logoUrl);
   const logoSource = uploadedLogo?.src || remoteLogo;
   const visibleLogoSource = logoSource && logoSource !== failedLogoSource ? logoSource : "";
+  const customArtwork = useCustomPaper(customReceipt, visibleLogoSource, template === "custom");
+  const canExport = template === "custom"
+    ? hasCustomContent(customReceipt, visibleLogoSource) && !customArtwork.error
+    : Boolean(form.stationName.trim() && form.invoiceNumber.trim() && rate && total && !saleError);
+  const incompleteMessage = template === "custom"
+    ? customArtwork.error || "Add at least one visible text, label/value or loaded logo block"
+    : saleError || "Add the station, bill number, rate and amount first";
+  const usesLogo = template !== "custom" || customReceipt.blocks.some((block) => block.type === "logo" && block.visible);
 
   useEffect(() => {
     const syncHistory = () => {
@@ -536,7 +557,7 @@ export default function Home() {
 
   function saveCurrentReceipt(successMessage = "Receipt saved to history") {
     if (!canExport) {
-      setMessage(saleError || "Add the station, bill number, rate and amount before saving");
+      setMessage(incompleteMessage);
       return "failed" as const;
     }
 
@@ -564,16 +585,26 @@ export default function Home() {
       }
     }
 
-    const formSnapshot = { ...form };
-    const fingerprint = JSON.stringify({ form: formSnapshot, template, logoId });
+    const formSnapshot = template === "custom"
+      ? { ...blankForm, receiptFont: form.receiptFont, logoUrl: form.logoUrl }
+      : { ...form };
+    const customSnapshot = template === "custom"
+      ? normalizeCustomReceipt(customReceipt)
+      : undefined;
+    if (template === "custom" && !customSnapshot) {
+      setMessage("Custom receipt settings are invalid; the receipt was not saved");
+      return "failed" as const;
+    }
+    const fingerprint = savedBillFingerprint({ form: formSnapshot, template, logoId, customReceipt: customSnapshot ?? undefined });
     const matchingBill = sourceDatabase.bills.find(
-      (bill) => JSON.stringify({ form: bill.form, template: bill.template, logoId: bill.logoId }) === fingerprint,
+      (bill) => savedBillFingerprint(bill) === fingerprint,
     );
     const savedBill: SavedBill = {
       id: matchingBill?.id ?? createHistoryId("bill"),
       savedAt: new Date().toISOString(),
       template,
       form: formSnapshot,
+      ...(customSnapshot ? { customReceipt: customSnapshot } : {}),
       ...(logoId ? { logoId } : {}),
     };
     const bills = [savedBill, ...sourceDatabase.bills.filter((bill) => bill.id !== savedBill.id)];
@@ -594,14 +625,15 @@ export default function Home() {
     if (uploadedLogo) {
       const fallbackLogos = { ...sourceDatabase.logos };
       if (addedLogoId) delete fallbackLogos[addedLogoId];
-      const fallbackFingerprint = JSON.stringify({
+      const fallbackFingerprint = savedBillFingerprint({
         form: formSnapshot,
         template,
         logoId: undefined,
+        customReceipt: customSnapshot ?? undefined,
       });
       const matchingFallbackBill = sourceDatabase.bills.find(
         (bill) =>
-          JSON.stringify({ form: bill.form, template: bill.template, logoId: bill.logoId }) ===
+          savedBillFingerprint(bill) ===
           fallbackFingerprint,
       );
       const fallbackBill: SavedBill = {
@@ -634,10 +666,14 @@ export default function Home() {
 
   function canCreateReceiptFile() {
     if (!canExport) {
-      setMessage(saleError || "Add the station, bill number, rate and amount first");
+      setMessage(incompleteMessage);
       return false;
     }
-    if (visibleLogoSource && logoStatus === "loading") {
+    if (template === "custom" && !customArtwork.ready) {
+      setMessage(customArtwork.error || "Preparing receipt artwork; please wait a moment");
+      return false;
+    }
+    if (usesLogo && visibleLogoSource && logoStatus === "loading") {
       setMessage("Wait a moment for the logo to finish loading");
       return false;
     }
@@ -697,11 +733,13 @@ export default function Home() {
       const pixelsToPoints = 72 / 96;
       const pageWidth = template === "shell"
         ? Number(form.shellPaperWidth) * 72 / 25.4
-        : receiptWidth * pixelsToPoints;
+        : template === "custom"
+          ? Number(customReceipt.paperWidth) * 72 / 25.4
+          : receiptWidth * pixelsToPoints;
       const pageHeight = receiptHeight * pageWidth / receiptWidth;
       const pdfBytes = await createReceiptPdf(receiptPng, pageWidth, pageHeight);
 
-      const safeReceiptNumber = form.invoiceNumber
+      const safeReceiptNumber = (template === "custom" ? customReceipt.name : form.invoiceNumber)
         .trim()
         .replace(/[^a-z0-9_-]+/gi, "-")
         .replace(/^-+|-+$/g, "") || "receipt";
@@ -738,7 +776,7 @@ export default function Home() {
 
   async function copySummary() {
     if (!canExport) {
-      setMessage(saleError || "Complete the required bill details before copying");
+      setMessage(incompleteMessage);
       return;
     }
 
@@ -780,7 +818,11 @@ export default function Home() {
         ? [`${form.loyaltyName || "Loyalty"} Customer ID: ${form.loyaltyCustomerId}`]
         : []),
     ];
-    const summary = summaryLines.join("\n");
+    const summary = template === "custom" ? customReceiptSummary(customReceipt) : summaryLines.join("\n");
+    if (!summary.trim()) {
+      setMessage("This custom receipt has no visible text to copy");
+      return;
+    }
 
     try {
       await navigator.clipboard.writeText(summary);
@@ -791,6 +833,14 @@ export default function Home() {
   }
 
   function clearForm() {
+    if (template === "custom") {
+      if (customReceipt.blocks.length && !window.confirm("Clear all custom blocks? Saved receipts will be kept.")) return;
+      setCustomReceipt(emptyCustomReceipt());
+      removeLogo();
+      setForm((current) => ({ ...current, receiptFont: "default" }));
+      setMessage("Custom receipt cleared");
+      return;
+    }
     logoReaderRef.current?.abort();
     setForm(blankForm);
     setUploadedLogo(null);
@@ -799,6 +849,12 @@ export default function Home() {
     setLogoStatus("empty");
     if (logoInputRef.current) logoInputRef.current.value = "";
     setMessage("Form cleared");
+  }
+
+  function loadCustomExample() {
+    if (customReceipt.blocks.length && !window.confirm("Replace the current custom blocks with the HP-style example?")) return;
+    setCustomReceipt(hpStyleCustomReceipt());
+    setMessage("HP-style blocks loaded with demo identifiers; add your own logo and details");
   }
 
   function loadShellDemo() {
@@ -840,17 +896,23 @@ export default function Home() {
     logoReaderRef.current?.abort();
     setForm({ ...initialForm, ...bill.form });
     setTemplate(bill.template);
+    if (bill.customReceipt) {
+      setCustomReceipt({
+        ...bill.customReceipt, blocks: bill.customReceipt.blocks.map((block) => ({ ...block })),
+        paper: { watermark: { ...bill.customReceipt.paper.watermark }, strip: { ...bill.customReceipt.paper.strip } },
+      });
+    }
     setUploadedLogo(savedLogo);
     setFailedLogoSource("");
     setLogoError("");
     setLogoStatus(savedLogo || getSafeLogoUrl(bill.form.logoUrl) ? "loading" : "empty");
     if (logoInputRef.current) logoInputRef.current.value = "";
-    setMessage(`Receipt ${bill.form.invoiceNumber || bill.id} cloned — update it as needed`);
+    setMessage(`Receipt ${savedBillName(bill)} cloned — update it as needed`);
     document.getElementById("generator")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function deleteSavedBill(bill: SavedBill) {
-    if (!window.confirm(`Delete saved receipt ${bill.form.invoiceNumber || "without a number"}?`)) {
+    if (!window.confirm(`Delete saved receipt ${savedBillName(bill)}?`)) {
       return;
     }
 
@@ -892,6 +954,7 @@ export default function Home() {
   }
 
   return (
+    <Theme appearance="light" accentColor="violet" grayColor="mauve" radius="medium" className="studio">
     <div className="app-shell">
       <header className="topbar">
         <a className="brand" href="#top" aria-label="Fuel Receipt Studio home">
@@ -913,52 +976,72 @@ export default function Home() {
       </header>
 
       <main id="top">
-        <section className="hero" aria-labelledby="hero-title">
-          <div className="hero-copy">
-            <p className="eyebrow">Fuel bills, minus the busywork</p>
+        <section className="studio-intro" aria-labelledby="hero-title">
+          <div>
+            <p className="eyebrow">Your receipt workspace</p>
             <h1 id="hero-title">
-              Turn fill-ups into <em>tidy receipts.</em>
+              Build receipts your way.
             </h1>
-            <p className="hero-description">
-              Enter the essentials and watch a polished, print-ready fuel receipt take shape in
-              real time. No account, upload or external service required.
+            <p>
+              Start with a template or build from blocks. Everything stays in this browser.
             </p>
-            <div className="hero-points" aria-label="App highlights">
-              <span><b>01</b> Live preview</span>
-              <span><b>02</b> Six layouts</span>
-              <span><b>03</b> Save as PDF</span>
-            </div>
           </div>
-          <div className="hero-ticket" aria-hidden="true">
-            <div className="ticket-notch ticket-notch-left" />
-            <div className="ticket-notch ticket-notch-right" />
-            <p>THIS WEEK</p>
-            <strong>
-              {historyReady
-                ? `${receiptDatabase.bills.length} ${receiptDatabase.bills.length === 1 ? "receipt" : "receipts"}`
-                : "Local history"}
-            </strong>
-            <span><i /> saved on this device</span>
-            <div className="ticket-bars">
-              <i />
-              <i />
-              <i />
-              <i />
-              <i />
-              <i />
-              <i />
-            </div>
+          <div className="studio-summary" aria-label="Workspace summary">
+            <Badge size="2" variant="soft" color="gray">Seven layouts</Badge>
+            <Badge size="2" variant="soft" color="gray">{historyReady ? receiptDatabase.bills.length : "…"} saved</Badge>
           </div>
+        </section>
+
+        <section className="studio-controls" aria-label="Receipt appearance">
+          <div className="studio-control">
+            <label htmlFor="receipt-layout">Receipt layout</label>
+            <Select.Root value={template} onValueChange={(value) => {
+              const option = receiptTemplates.find((entry) => entry.id === value);
+              if (option) setTemplate(option.id);
+            }}>
+              <Select.Trigger id="receipt-layout" aria-label="Receipt layout">
+                {receiptTemplates.find((option) => option.id === template)?.name}
+              </Select.Trigger>
+              <Select.Content position="popper">
+                {receiptTemplates.map((option) => <Select.Item key={option.id} value={option.id}>{option.name} — {option.description}</Select.Item>)}
+              </Select.Content>
+            </Select.Root>
+          </div>
+          <div className="studio-control">
+            <label htmlFor="receipt-font">Receipt font</label>
+            <Select.Root value={form.receiptFont} onValueChange={(value) => updateField("receiptFont", getReceiptFont(value).id)}>
+              <Select.Trigger id="receipt-font" aria-label="Receipt font" aria-describedby="receipt-font-help">
+                {selectedFont.id === "default" ? `Template default (${defaultFontLabel})` : selectedFont.name}
+              </Select.Trigger>
+              <Select.Content position="popper">
+                {receiptFonts.map((font) => <Select.Item key={font.id} value={font.id}>
+                  {font.id === "default" ? `Template default (${defaultFontLabel})` : font.name}
+                </Select.Item>)}
+              </Select.Content>
+            </Select.Root>
+          </div>
+          <p id="receipt-font-help">
+            {selectedFont.id === "thermal-sans"
+              ? "HP-style 12×24 bitmap candidate, not a verified firmware match."
+              : selectedFont.id === "fake-receipt"
+                ? "Fake Receipt displays lowercase letters as capitals."
+                : selectedFont.id === "default"
+                  ? "Uses the font configured for this layout. Custom v2 defaults to VT323."
+                  : selectedFont.asset
+                    ? "Bundled font, used in preview and PDF."
+                    : "System font; appearance can vary by device."}
+          </p>
         </section>
 
         <section className="workspace" id="generator" aria-label="Fuel bill generator">
           <form className="editor-panel panel" onSubmit={downloadReceiptPdf}>
             <div className="panel-heading">
               <div>
-                <p className="section-number">01 / DETAILS</p>
-                <h2>Build your receipt</h2>
+                <h2>Receipt editor</h2>
               </div>
-              <span className="sample-label">Sample data</span>
+              {template === "custom"
+                ? <Badge variant="soft" color="gray">Custom v2</Badge>
+                : <Button type="button" variant="soft" size="2" onClick={() => setTemplate("custom")}>Try Custom v2</Button>}
             </div>
 
             {template === "shell" && (
@@ -968,14 +1051,25 @@ export default function Home() {
                   58 mm below if needed. Demo identifiers are placeholders, not the photo&apos;s
                   customer details.
                 </p>
-                <button className="button button-ghost" type="button" onClick={loadShellDemo}>
+                <Button variant="soft" color="gray" type="button" onClick={loadShellDemo}>
                   Replace fields with Shell demo
-                </button>
+                </Button>
               </div>
             )}
 
+            {template === "custom" && (
+              <CustomReceiptEditor
+                receipt={customReceipt}
+                onChange={(receipt) => { setCustomReceipt(receipt); setMessage("Custom preview updated"); }}
+                onLoadExample={loadCustomExample}
+                createId={() => createHistoryId("block")}
+                artworkError={customArtwork.error}
+              />
+            )}
+
             <fieldset className="form-section">
-              <legend>Fuel station</legend>
+              <legend>{template === "custom" ? "Receipt logo" : "Fuel station"}</legend>
+              {template !== "custom" && <>
               <div className="field-grid full">
                 <label className="field">
                   <span>Station name <b>*</b></span>
@@ -1000,7 +1094,7 @@ export default function Home() {
                   <textarea
                     value={form.stationAddress}
                     onChange={(event) => updateField("stationAddress", event.target.value)}
-                    placeholder="Street, city, state and pincode"
+                    placeholder="e.g. Main Road, Bengaluru 560001"
                     rows={3}
                   />
                 </label>
@@ -1011,7 +1105,7 @@ export default function Home() {
                   <input
                     value={form.stationPhone}
                     onChange={(event) => updateField("stationPhone", event.target.value)}
-                    placeholder="1800 000 0000"
+                    placeholder="e.g. 1800 000 0000"
                     inputMode="tel"
                     autoComplete="tel"
                   />
@@ -1022,7 +1116,7 @@ export default function Home() {
                     required
                     value={form.invoiceNumber}
                     onChange={(event) => updateField("invoiceNumber", event.target.value)}
-                    placeholder="FG-0001"
+                    placeholder="e.g. FG-0001"
                   />
                 </label>
                 {template !== "shell" && <div className="field">
@@ -1090,18 +1184,19 @@ export default function Home() {
                         onChange={(event) =>
                           updateField("taxValue", event.target.value.toUpperCase())
                         }
-                        placeholder={`Enter ${taxInputLabel(form.taxMode).toLowerCase()}`}
+                        placeholder={form.taxMode === "TXN NO" ? "e.g. TXN-0001" : "e.g. DEMO-TAX-NUMBER"}
                         autoCapitalize="characters"
                       />
                     </label>
                   )}
                 </div>
               </div>
+              </>}
               <div className="logo-fieldset" aria-describedby="logo-help logo-error">
                 <div className="logo-fieldset-heading">
                   <div>
                     <span>Station logo</span>
-                    <small>Optional · appears on every receipt template</small>
+                    <small>{template === "custom" ? "Used by visible Logo blocks" : "Optional · appears on every receipt template"}</small>
                   </div>
                   {(uploadedLogo || form.logoUrl) && (
                     <button type="button" onClick={removeLogo}>Remove</button>
@@ -1129,7 +1224,7 @@ export default function Home() {
                       value={form.logoUrl}
                       onChange={(event) => updateLogoUrl(event.target.value)}
                       onBlur={validateLogoUrl}
-                      placeholder="https://example.com/logo.png"
+                      placeholder="e.g. https://example.com/logo.png"
                       aria-invalid={Boolean(logoError && form.logoUrl)}
                       aria-describedby="logo-help logo-error"
                     />
@@ -1144,6 +1239,7 @@ export default function Home() {
               </div>
             </fieldset>
 
+            {template !== "custom" && <>
             <fieldset className="form-section">
               <legend>Transaction</legend>
               <div className="field-grid two">
@@ -1181,7 +1277,7 @@ export default function Home() {
                     id="customer-name"
                     value={form.customerName}
                     onChange={(event) => updateField("customerName", event.target.value)}
-                    placeholder="Walk-in customer"
+                    placeholder="e.g. Walk-in customer"
                     autoComplete="name"
                   />
                 </div>
@@ -1191,7 +1287,7 @@ export default function Home() {
                     className="uppercase-input"
                     value={form.vehicleNumber}
                     onChange={(event) => updateField("vehicleNumber", event.target.value.toUpperCase())}
-                    placeholder="MH 01 AB 1234"
+                    placeholder="e.g. MH 01 AB 1234"
                   />
                 </label>
                 <label className="field">
@@ -1230,7 +1326,7 @@ export default function Home() {
                   <input
                     value={form.welcomeText}
                     onChange={(event) => updateField("welcomeText", event.target.value)}
-                    placeholder="Welcomes You"
+                    placeholder="e.g. Welcomes You"
                   />
                 </label>}
                 <label className="field">
@@ -1238,7 +1334,7 @@ export default function Home() {
                   <input
                     value={form.footerText}
                     onChange={(event) => updateField("footerText", event.target.value)}
-                    placeholder="Thank You! Please Visit Again."
+                    placeholder="e.g. Thank You! Please Visit Again."
                   />
                 </label>
               </div>
@@ -1274,7 +1370,7 @@ export default function Home() {
                       value={form.invoiceSubtext}
                       onChange={(event) => updateField("invoiceSubtext", event.target.value)}
                       rows={2}
-                      placeholder="Optional reference or note"
+                      placeholder="e.g. Customer copy"
                     />
                   </label>
                   {shellDetailFields.map((field) => (
@@ -1307,6 +1403,11 @@ export default function Home() {
                     />
                     <span>Show faint Shell paper emblems</span>
                   </label>
+                  <EmblemPositionControl
+                    value={form.shellWatermarkOffset}
+                    disabled={!form.showShellWatermarks}
+                    onChange={(value) => updateField("shellWatermarkOffset", value)}
+                  />
                 </div>
                 <p className="logo-help">
                   Leave optional fields blank to omit them. The fuel-line label can differ
@@ -1349,7 +1450,7 @@ export default function Home() {
                     step="0.01"
                     value={form.rate}
                     onChange={(event) => updateField("rate", event.target.value)}
-                    placeholder="0.00"
+                    placeholder="e.g. 110.89"
                     inputMode="decimal"
                   />
                 </label>
@@ -1363,7 +1464,7 @@ export default function Home() {
                     step="0.01"
                     value={form.total}
                     onChange={(event) => updateField("total", event.target.value)}
-                    placeholder="0.00"
+                    placeholder="e.g. 3824.60"
                     inputMode="decimal"
                   />
                 </label>
@@ -1379,7 +1480,7 @@ export default function Home() {
                       step="0.01"
                       value={form.discountAmount}
                       onChange={(event) => updateField("discountAmount", event.target.value)}
-                      placeholder="0.00"
+                      placeholder="e.g. 70.00"
                       inputMode="decimal"
                       aria-invalid={Boolean(saleError)}
                       aria-describedby={saleError ? "shell-sale-error" : undefined}
@@ -1402,7 +1503,7 @@ export default function Home() {
                   <input
                     value={form.atot}
                     onChange={(event) => updateField("atot", event.target.value)}
-                    placeholder="Enter ATOT value"
+                    placeholder="e.g. 000012345.67"
                     inputMode="decimal"
                   />
                 </label>
@@ -1411,7 +1512,7 @@ export default function Home() {
                   <input
                     value={form.vtot}
                     onChange={(event) => updateField("vtot", event.target.value)}
-                    placeholder="Enter VTOT value"
+                    placeholder="e.g. 000001234.56"
                     inputMode="decimal"
                   />
                 </label>
@@ -1442,7 +1543,7 @@ export default function Home() {
                     <input
                       value={form.fipNo}
                       onChange={(event) => updateField("fipNo", event.target.value)}
-                      placeholder="04"
+                      placeholder="e.g. 04"
                     />
                   </label>
                   <label className="field">
@@ -1450,7 +1551,7 @@ export default function Home() {
                     <input
                       value={form.nozzleNo}
                       onChange={(event) => updateField("nozzleNo", event.target.value)}
-                      placeholder="04"
+                      placeholder="e.g. 04"
                     />
                   </label>
                   <label className="field">
@@ -1458,7 +1559,7 @@ export default function Home() {
                     <input
                       value={form.density}
                       onChange={(event) => updateField("density", event.target.value)}
-                      placeholder="750.0"
+                      placeholder="e.g. 750.0"
                       inputMode="decimal"
                     />
                   </label>
@@ -1467,35 +1568,39 @@ export default function Home() {
                     <input
                       value={form.tollFree}
                       onChange={(event) => updateField("tollFree", event.target.value)}
-                      placeholder="1800 123 0199"
+                      placeholder="e.g. 1800 123 0199"
                       inputMode="tel"
                     />
                   </label>
                 </div>
               </div>
             </details>}
+            </>}
 
             <div className="form-actions">
-              <button className="button button-ghost" type="button" onClick={clearForm}>
+              <Button variant="surface" color="gray" type="button" onClick={clearForm}>
                 Clear form
-              </button>
-              <button className="button button-dark" type="button" onClick={copySummary}>
+              </Button>
+              <Button variant="surface" color="gray" type="button" onClick={copySummary}>
                 Copy summary
-              </button>
-              <button className="button button-dark" type="button" onClick={() => saveCurrentReceipt()}>
+              </Button>
+              <Button variant="soft" type="button" onClick={() => saveCurrentReceipt()}>
                 Save bill
-              </button>
-              <button className="button button-dark" type="button" onClick={printReceipt}>
+              </Button>
+              <Button variant="soft" type="button" onClick={printReceipt} disabled={template === "custom" && !customArtwork.ready}>
                 Print receipt
-              </button>
-              <button className="button button-accent" type="submit" disabled={isDownloadingPdf}>
+              </Button>
+              <Button className="download-button" type="submit" disabled={isDownloadingPdf || (template === "custom" && !customArtwork.ready)}>
                 {isDownloadingPdf ? "Creating PDF…" : "Download receipt PDF"}
                 {!isDownloadingPdf && <span aria-hidden="true">↓</span>}
-              </button>
+              </Button>
             </div>
             <p className={`form-status ${canExport ? "ready" : "needs-input"}`} role="status">
-              <span /> {message}
+              <span /> {template === "custom" && !customArtwork.ready && !customArtwork.error ? "Preparing receipt artwork..." : message}
             </p>
+            {template === "custom" && customArtwork.error && (
+              <p className="custom-artwork-error logo-error" role="alert">{customArtwork.error}</p>
+            )}
             <p className="pdf-privacy-note">
               PDF downloads omit embedded document metadata (author, software or timestamps).
               Your browser or Mac may still record the download URL under “Where from”;
@@ -1508,58 +1613,9 @@ export default function Home() {
           <aside className="preview-panel panel" aria-labelledby="preview-heading">
             <div className="panel-heading preview-heading-row">
               <div>
-                <p className="section-number">02 / PREVIEW</p>
                 <h2 id="preview-heading">Live Preview</h2>
               </div>
-              <span className="preview-only-badge">Preview Only</span>
-            </div>
-
-            <div className="template-picker" aria-label="Receipt layout">
-              {receiptTemplates.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  className={template === option.id ? "selected" : ""}
-                  aria-pressed={template === option.id}
-                  onClick={() => setTemplate(option.id)}
-                >
-                  <span className={`template-icon template-icon-${option.id}`} aria-hidden="true">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                  <b>{option.name}</b>
-                  <small>{option.description}</small>
-                </button>
-              ))}
-            </div>
-
-            <div className="receipt-font-picker">
-              <label className="field" htmlFor="receipt-font">
-                <span>Receipt font</span>
-                <select
-                  id="receipt-font"
-                  value={form.receiptFont}
-                  onChange={(event) => updateField("receiptFont", getReceiptFont(event.target.value).id)}
-                  aria-describedby="receipt-font-help"
-                >
-                  {receiptFonts.map((font) => (
-                    <option key={font.id} value={font.id}>
-                      {font.id === "default" ? `Template default (${defaultFont.name})` : font.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <p id="receipt-font-help" className="logo-help">
-                {selectedFont.id === "default"
-                  ? "Uses this layout's original font. Shell defaults to VT323."
-                  : selectedFont.id === "fake-receipt"
-                    ? "Fake Receipt renders lowercase letters as capitals."
-                    : selectedFont.asset
-                      ? "Bundled font. Used in the preview, print and PDF."
-                      : "System font. Appearance may vary when it is not installed."}
-                {" "}Your choice is saved with the receipt.
-              </p>
+              <Badge variant="soft" color="gray">Preview Only</Badge>
             </div>
 
             <div
@@ -1568,6 +1624,20 @@ export default function Home() {
               data-font={selectedFont.id}
               style={receiptFontStyle}
             >
+              {template === "custom" && (
+                <>
+                  {!hasCustomContent(customReceipt, visibleLogoSource) && (
+                    <p className="custom-preview-empty">Add blocks to build your receipt. This hint is not printed or exported.</p>
+                  )}
+                  <CustomReceiptPreview
+                    receipt={customReceipt}
+                    logoSource={visibleLogoSource}
+                    onLogoLoad={() => setLogoStatus("ready")}
+                    onLogoError={handleLogoDisplayError}
+                    artwork={customArtwork}
+                  />
+                </>
+              )}
               {template === "template1" && (
                 <TemplateOneReceipt
                   form={form}
@@ -1681,25 +1751,30 @@ export default function Home() {
                         <span>{templateName || "Receipt"}</span>
                         <time dateTime={bill.savedAt}>{formatHistoryTimestamp(bill.savedAt)}</time>
                       </div>
-                      <h3>Receipt #{bill.form.invoiceNumber || "Not numbered"}</h3>
-                      <p className="history-station">{bill.form.stationName || "Fuel station"}</p>
+                      <h3>{bill.template === "custom" ? savedBillName(bill) : `Receipt #${bill.form.invoiceNumber || "Not numbered"}`}</h3>
+                      <p className="history-station">{bill.template === "custom" ? "Custom receipt blocks" : bill.form.stationName || "Fuel station"}</p>
                       <dl className="history-details">
+                        {bill.template === "custom" && bill.customReceipt ? <>
+                          <div><dt>Blocks</dt><dd>{bill.customReceipt.blocks.length}</dd></div>
+                          <div><dt>Paper</dt><dd>{bill.customReceipt.paperWidth} mm</dd></div>
+                          <div><dt>Font</dt><dd>{getReceiptFont(bill.form.receiptFont).name}</dd></div>
+                        </> : <>
                         <div><dt>Bill date</dt><dd>{formatDate(bill.form.billDate)}</dd></div>
                         <div><dt>Vehicle</dt><dd>{bill.form.vehicleNumber || "Not provided"}</dd></div>
                         <div><dt>Amount</dt><dd>{formatSavedAmount(bill)}</dd></div>
+                        </>}
                       </dl>
                       <div className="history-card-actions">
-                        <button type="button" onClick={() => cloneSavedBill(bill)}>
+                        <Button size="2" variant="soft" type="button" onClick={() => cloneSavedBill(bill)}>
                           Clone to editor
-                        </button>
-                        <button
-                          className="history-delete"
+                        </Button>
+                        <Button size="2" variant="soft" color="red"
                           type="button"
                           onClick={() => deleteSavedBill(bill)}
-                          aria-label={`Delete receipt ${bill.form.invoiceNumber || "without a number"}`}
+                          aria-label={`Delete receipt ${savedBillName(bill)}`}
                         >
                           Delete
-                        </button>
+                        </Button>
                       </div>
                     </article>
                   </li>
@@ -1746,6 +1821,7 @@ export default function Home() {
         <a href="#top">Back to top ↑</a>
       </footer>
     </div>
+    </Theme>
   );
 }
 
@@ -1758,6 +1834,17 @@ type ReceiptProps = {
   onLogoLoad: () => void;
   onLogoError: () => void;
 };
+
+function savedBillName(bill: SavedBill) {
+  return bill.template === "custom" ? bill.customReceipt?.name || "Custom receipt" : bill.form.invoiceNumber || "without a number";
+}
+
+function savedBillFingerprint(bill: Pick<SavedBill, "form" | "template" | "logoId" | "customReceipt">) {
+  return JSON.stringify({
+    form: bill.form, template: bill.template, logoId: bill.logoId,
+    customReceipt: bill.customReceipt ? normalizeCustomReceipt(bill.customReceipt) : undefined,
+  });
+}
 
 function formatSavedAmount(bill: SavedBill) {
   const total = cleanNumber(bill.form.total);
@@ -2275,7 +2362,9 @@ function ShellReceipt({
     >
       {form.showShellWatermarks && (
         <div className="shell-paper-emblems" aria-hidden="true">
+          <div className="shell-paper-emblems-inner" style={{ transform: `translateY(${normalizeShellWatermarkOffset(form.shellWatermarkOffset)}mm)` }}>
           {[0, 1, 2, 3, 4, 5].map((index) => <span className="shell-paper-emblem" key={index} />)}
+          </div>
         </div>
       )}
       <div className="shell-content">

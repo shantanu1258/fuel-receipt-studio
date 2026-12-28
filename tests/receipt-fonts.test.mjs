@@ -37,4 +37,8 @@ test("bundled options have deployable font assets and license notices", async ()
   const license = await readFile(new URL("../public/fake-receipt-LICENSE.txt", import.meta.url), "utf8");
   assert.match(license, /CC0 1\.0 Universal/);
   await access(new URL("../public/dotgothic16-OFL.txt", import.meta.url));
+  await access(new URL("../public/thermal-sans-mono-LICENSE.txt", import.meta.url));
+  await access(new URL("../public/font-sources/thermal-sans-mono-24.bdf", import.meta.url));
+  assert.match(getReceiptFont("thermal-sans").name, /^HP - Thermal Sans Mono/);
+  assert.match(getReceiptFont("vt323").name, /^Shell - VT323/);
 });

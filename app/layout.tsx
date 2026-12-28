@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
+import "@radix-ui/themes/styles.css";
 import "./globals.css";
+import "./studio.css";
 
 function resolveSiteUrl() {
   if (process.env.NEXT_PUBLIC_SITE_URL) return process.env.NEXT_PUBLIC_SITE_URL;
